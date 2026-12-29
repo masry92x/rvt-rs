@@ -227,6 +227,10 @@ pub struct RevitFile {
     phase_filter: Option<Arc<crate::native_phases::PhaseFilter>>,
     /// The ElementId of the phase [`RevitFile::set_export_phase`] chose.
     chosen_export_phase: Option<i64>,
+    /// The `Partitions/*` streams the walk and the partition recovery are
+    /// limited to, when a caller decodes one partition at a time
+    /// ([`RevitFile::set_partition_filter`]). `None` reads every partition.
+    partition_filter: Option<BTreeSet<String>>,
     /// The Areas of a Revit 2015 to 2023 file the reader left unwritten, by
     /// why (RE-324), set when the Areas are read.
     unwritten_areas: BTreeMap<String, Vec<crate::partition_element_records::LeftOutElement>>,
@@ -620,6 +624,7 @@ impl RevitFile {
             design_options: None,
             phase_filter: None,
             chosen_export_phase: None,
+            partition_filter: None,
             unwritten_areas: BTreeMap::new(),
             element_record_stages: None,
             frame_decisions: false,
@@ -1864,6 +1869,23 @@ impl RevitFile {
     ///
     /// [`Error::InvalidInput`] when the phase is not one of the file's, or
     /// the file's phases cannot be chosen from.
+    /// Limits the walk and the partition recovery to these `Partitions/*`
+    /// streams, so a caller can decode one partition at a time and hold only
+    /// that partition's records rather than the whole file's.
+    ///
+    /// A walk made over every partition is dropped, and a filtered walk is
+    /// not memoised: two partitions must not answer each other.
+    pub fn set_partition_filter(&mut self, streams: Option<BTreeSet<String>>) {
+        self.partition_filter = streams;
+        self.walk = None;
+        self.arc_wall_scan = None;
+    }
+
+    /// The streams [`RevitFile::set_partition_filter`] limited the walk to.
+    pub fn partition_filter(&self) -> Option<&BTreeSet<String>> {
+        self.partition_filter.as_ref()
+    }
+
     pub fn set_export_phase(&mut self, phase: &str) -> Result<()> {
         if let Ok(release) = self.layout_release() {
             if crate::partition_element_records_2023::is_32bit_release(release)

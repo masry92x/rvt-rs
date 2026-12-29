@@ -519,7 +519,13 @@ fn scan_records_into(
     let shortfall = envelope_shortfall(revit_version);
     let want_frames = stages.as_ref().is_some_and(|stages| stages.want_frames);
     let mut out = Vec::new();
+    let only = rf.partition_filter().cloned();
     for stream in rf.partition_stream_names() {
+        if let Some(only) = &only {
+            if !only.contains(&stream) {
+                continue;
+            }
+        }
         let Ok(inflated) = rf.inflated_partition(&stream) else {
             if let Some(stages) = stages.as_mut() {
                 stages.streams.push((

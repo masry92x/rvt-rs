@@ -89,6 +89,7 @@ pub fn open_rvt_bytes_with_diagnostics_mode(bytes: &[u8], mode: &str) -> Result<
         true,
         None,
         None,
+        None,
     )
 }
 
@@ -152,7 +153,65 @@ pub fn open_rvt_bytes_with_diagnostics_mode_and_open_limits(
         request.saved_meshes,
         request.phase,
         progress,
+        None,
     )
+}
+
+/// One `Partitions/*` stream of the file, as [`list_partitions`] returns it.
+#[derive(serde::Serialize)]
+struct PartitionJson {
+    index: usize,
+    name: String,
+}
+
+/// The `Partitions/*` streams of the file, in the order the reader walks them,
+/// as `[{ index, name }]`. A caller that opens one partition at a time asks for
+/// this first and then passes a `name` to [`open_partition`].
+#[wasm_bindgen(js_name = listPartitions)]
+pub fn list_partitions(bytes: &[u8], limits: JsValue) -> Result<JsValue, JsValue> {
+    install_panic_hook();
+    let request = limits_from_js(limits)?;
+    let rf = RevitFile::open_bytes_with_limits(bytes.to_vec(), request.open_limits)
+        .map_err(err_str)?;
+    let list: Vec<PartitionJson> = rf
+        .partition_stream_names()
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| PartitionJson { index, name })
+        .collect();
+    serde_wasm_bindgen::to_value(&list).map_err(err_str)
+}
+
+/// [`open_rvt_bytes_with_diagnostics_mode_and_open_limits`] for one
+/// `Partitions/*` stream: the walk keeps only that stream's element records, so
+/// a caller can decode a big file one partition at a time and hold one
+/// partition's records at a time instead of the whole model.
+///
+/// `partition` is a `name` from [`list_partitions`]. A name the file does not
+/// hold throws.
+#[wasm_bindgen(js_name = openPartition)]
+pub fn open_partition(
+    bytes: &[u8],
+    partition: &str,
+    mode: &str,
+    limits: JsValue,
+    progress: Option<js_sys::Function>,
+) -> Result<JsValue, JsValue> {
+    install_panic_hook();
+    let request = limits_from_js(limits)?;
+    let control = progress_control(progress);
+    let result = export_with_control(
+        bytes,
+        mode,
+        request.open_limits,
+        request.walker_limits,
+        request.saved_meshes,
+        request.phase,
+        &control,
+        Some(partition.to_string()),
+    );
+    clear_progress();
+    result
 }
 
 /// The JS function a decode reports its progress to, and the last report it
@@ -235,6 +294,7 @@ fn export_with_limits(
     saved_meshes: bool,
     phase: Option<String>,
     progress: Option<js_sys::Function>,
+    partition: Option<String>,
 ) -> Result<JsValue, JsValue> {
     let control = progress_control(progress);
     let result = export_with_control(
@@ -245,6 +305,7 @@ fn export_with_limits(
         saved_meshes,
         phase,
         &control,
+        partition,
     );
     clear_progress();
     result
@@ -268,9 +329,16 @@ fn export_with_control(
     saved_meshes: bool,
     phase: Option<String>,
     control: &WalkerControl,
+    partition: Option<String>,
 ) -> Result<JsValue, JsValue> {
     let quality_mode = ExportQualityMode::parse(mode).map_err(err_str)?;
     let mut rf = RevitFile::open_bytes_with_limits(bytes.to_vec(), open_limits).map_err(err_str)?;
+    /* one partition at a time: the walk keeps only this stream's records */
+    if let Some(name) = partition {
+        let mut only = BTreeSet::new();
+        only.insert(name);
+        rf.set_partition_filter(Some(only));
+    }
     // The build `rvt-ifc` runs ([`run_export_with_limits_and_control`]), with every boxed
     // element drawn from its saved mesh (Revit 2015 to 2027) unless
     // `saved_meshes` is false.

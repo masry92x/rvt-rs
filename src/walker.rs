@@ -1490,9 +1490,11 @@ pub(crate) fn walk_shared(
     // Tracker: B71.
     // An export walks once to write and again for its diagnostics'
     // class counts; the second reuses the first.
-    if let Some(elements) = rf.cached_walk(min_score, limits) {
-        control.report(Stage::PartitionScan, 1, Some(1));
-        return Ok(elements);
+    if rf.partition_filter().is_none() {
+        if let Some(elements) = rf.cached_walk(min_score, limits) {
+            control.report(Stage::PartitionScan, 1, Some(1));
+            return Ok(elements);
+        }
     }
     // A partition reader under the walk that stops at its work budget is
     // kept with the file beside the elements, so an export that reads the
@@ -1637,7 +1639,10 @@ fn walk_uncached(
     control.check()?;
     control.report(Stage::PartitionScan, 1, Some(1));
     let out = std::sync::Arc::new(out);
-    rf.store_walk(min_score, limits, std::sync::Arc::clone(&out));
+    /* a walk limited to one partition must not be kept for the next one */
+    if rf.partition_filter().is_none() {
+        rf.store_walk(min_score, limits, std::sync::Arc::clone(&out));
+    }
     Ok(out)
 }
 
