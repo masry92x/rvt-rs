@@ -1,0 +1,40 @@
+name: wasm-build
+
+# Builds the rvt-wasm bindings the mobile viewer uses, and uploads the wasm-bindgen
+# output as an artifact. Runs on a runner with enough memory for the crate.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'rvt-wasm/**'
+      - 'src/**'
+      - '.github/workflows/wasm-build.yml'
+
+jobs:
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.87.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-bindgen-cli (locked version)
+        run: cargo install wasm-bindgen-cli --version 0.2.118 --locked
+
+      - name: Build the wasm
+        run: cargo build --release --target wasm32-unknown-unknown -p rvt-wasm
+
+      - name: Generate the bindings
+        run: |
+          mkdir -p out
+          wasm-bindgen --target web --out-dir out --out-name rvt \
+            target/wasm32-unknown-unknown/release/rvt_wasm.wasm
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rvt-wasm
+          path: out/
