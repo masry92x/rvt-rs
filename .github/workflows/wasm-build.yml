@@ -17,13 +17,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The crate's MSRV is 1.87; the wasm-bindgen CLI's own dependencies want 1.88+.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.87.0
           targets: wasm32-unknown-unknown
 
-      - name: Install wasm-bindgen-cli (locked version)
-        run: cargo install wasm-bindgen-cli --version 0.2.118 --locked
+      - name: Install wasm-bindgen-cli (locked version, on stable)
+        run: cargo +stable install wasm-bindgen-cli --version 0.2.118 --locked
 
       - name: Build the wasm
         run: cargo build --release --target wasm32-unknown-unknown -p rvt-wasm
