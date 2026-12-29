@@ -1886,6 +1886,24 @@ impl RevitFile {
         self.partition_filter.as_ref()
     }
 
+    /// Drops everything read out of the partitions so far: the inflated streams and
+    /// every memoised table built from them. A caller that decodes one partition at a
+    /// time calls this between partitions so the memory of the last one goes back
+    /// before the next one is read. The open file itself is kept.
+    pub fn clear_partition_memo(&mut self) {
+        self.inflated.clear();
+        self.inflated_bytes = 0;
+        self.partitions_inflated.clear();
+        self.partition_strings = None;
+        self.second_prologue_ids = None;
+        self.element_names = None;
+        self.empty_panel_types = None;
+        self.design_options = None;
+        self.walk = None;
+        self.arc_wall_scan = None;
+        self.partition_filter = None;
+    }
+
     pub fn set_export_phase(&mut self, phase: &str) -> Result<()> {
         if let Ok(release) = self.layout_release() {
             if crate::partition_element_records_2023::is_32bit_release(release)

@@ -157,6 +157,33 @@ pub fn open_rvt_bytes_with_diagnostics_mode_and_open_limits(
     )
 }
 
+/// The file a partition-at-a-time open keeps open between calls, with a fingerprint of
+/// the bytes it was opened from. Re-opening the file for every partition copied it into
+/// wasm and parsed its schema again each time; keeping the handle makes a partition cost
+/// only its own records.
+thread_local! {
+    static PART_FILE: RefCell<Option<(u64, RevitFile)>> = const { RefCell::new(None) };
+}
+
+/// A cheap identity for the bytes: the length and the ends of the file.
+fn file_fingerprint(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    h ^= bytes.len() as u64;
+    h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    let n = bytes.len();
+    let head = n.min(4096);
+    for &b in &bytes[..head] {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let tail_start = n.saturating_sub(4096);
+    for &b in &bytes[tail_start..] {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
 /// One `Partitions/*` stream of the file, as [`list_partitions`] returns it.
 #[derive(serde::Serialize)]
 struct PartitionJson {
@@ -171,14 +198,23 @@ struct PartitionJson {
 pub fn list_partitions(bytes: &[u8], limits: JsValue) -> Result<JsValue, JsValue> {
     install_panic_hook();
     let request = limits_from_js(limits)?;
-    let rf = RevitFile::open_bytes_with_limits(bytes.to_vec(), request.open_limits)
-        .map_err(err_str)?;
-    let list: Vec<PartitionJson> = rf
-        .partition_stream_names()
-        .into_iter()
-        .enumerate()
-        .map(|(index, name)| PartitionJson { index, name })
-        .collect();
+    let fp = file_fingerprint(bytes);
+    let list = PART_FILE.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        if guard.as_ref().map(|(k, _)| *k != fp).unwrap_or(true) {
+            let rf = RevitFile::open_bytes_with_limits(bytes.to_vec(), request.open_limits)
+                .map_err(err_str)?;
+            *guard = Some((fp, rf));
+        }
+        let (_, rf) = guard.as_mut().expect("just stored");
+        let list: Vec<PartitionJson> = rf
+            .partition_stream_names()
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| PartitionJson { index, name })
+            .collect();
+        Ok::<_, JsValue>(list)
+    })?;
     serde_wasm_bindgen::to_value(&list).map_err(err_str)
 }
 
@@ -199,17 +235,30 @@ pub fn open_partition(
 ) -> Result<JsValue, JsValue> {
     install_panic_hook();
     let request = limits_from_js(limits)?;
+    let fp = file_fingerprint(bytes);
     let control = progress_control(progress);
-    let result = export_with_control(
-        bytes,
-        mode,
-        request.open_limits,
-        request.walker_limits,
-        request.saved_meshes,
-        request.phase,
-        &control,
-        Some(partition.to_string()),
-    );
+    let result = PART_FILE.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        if guard.as_ref().map(|(k, _)| *k != fp).unwrap_or(true) {
+            let rf = RevitFile::open_bytes_with_limits(bytes.to_vec(), request.open_limits)
+                .map_err(err_str)?;
+            *guard = Some((fp, rf));
+        }
+        let (_, rf) = guard.as_mut().expect("just stored");
+        /* the last partition's streams and tables go back before this one is read */
+        rf.clear_partition_memo();
+        let mut only = BTreeSet::new();
+        only.insert(partition.to_string());
+        rf.set_partition_filter(Some(only));
+        export_open_file(
+            rf,
+            mode,
+            request.walker_limits,
+            request.saved_meshes,
+            request.phase,
+            &control,
+        )
+    });
     clear_progress();
     result
 }
@@ -331,14 +380,27 @@ fn export_with_control(
     control: &WalkerControl,
     partition: Option<String>,
 ) -> Result<JsValue, JsValue> {
-    let quality_mode = ExportQualityMode::parse(mode).map_err(err_str)?;
     let mut rf = RevitFile::open_bytes_with_limits(bytes.to_vec(), open_limits).map_err(err_str)?;
-    /* one partition at a time: the walk keeps only this stream's records */
     if let Some(name) = partition {
         let mut only = BTreeSet::new();
         only.insert(name);
         rf.set_partition_filter(Some(only));
     }
+    export_open_file(&mut rf, mode, walker_limits, saved_meshes, phase, control)
+}
+
+/// One export over a file the caller already holds open. A partition-at-a-time open
+/// keeps the handle between calls, so the file is parsed once and each partition only
+/// pays for its own records.
+fn export_open_file(
+    rf: &mut RevitFile,
+    mode: &str,
+    walker_limits: rvt::walker::WalkerLimits,
+    saved_meshes: bool,
+    phase: Option<String>,
+    control: &WalkerControl,
+) -> Result<JsValue, JsValue> {
+    let quality_mode = ExportQualityMode::parse(mode).map_err(err_str)?;
     // The build `rvt-ifc` runs ([`run_export_with_limits_and_control`]), with every boxed
     // element drawn from its saved mesh (Revit 2015 to 2027) unless
     // `saved_meshes` is false.
@@ -350,7 +412,7 @@ fn export_with_control(
             SavedMeshChoice::Off
         })
         .with_phase(phase);
-    let run = run_export_with_limits_and_control(&mut rf, &options, walker_limits, control)
+    let run = run_export_with_limits_and_control(rf, &options, walker_limits, control)
         .map_err(err_str)?;
     let ExportRun {
         model,
